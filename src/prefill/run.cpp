@@ -4,6 +4,7 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/core/layout.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/kernels/elementwise.hpp"
 #include <algorithm>
 #include <string>
 
@@ -98,31 +99,24 @@ bool Prefill::Run::Chunk::execute() {
 }
 
 // The DFlash2 drafter's hidden-state tap: after layer `l`'s FFN write, the residual is the layer's output.  Record its
-// hyper-connection mix (n_embd wide, the target's hidden state) for the chunk's T rows into the tap's features buffer
-// at the tapped-layer slot `i`.  A pure read (gr_read over the output_hc_* weights); the prefill's arithmetic is
-// untouched.  The mix is written straight into the strided features buffer ([T, n_taps, n_embd], token-major).
+// hyper-connection streams' MEAN (n_embd wide, the target's hidden state) for the chunk's T rows into the tap's
+// features buffer at the tapped-layer slot `i`.  A pure read; the prefill's arithmetic is untouched.  The mean is
+// written straight into the strided features buffer ([T, n_taps, n_embd], token-major).
+//
+// The drafter is trained on the streams' MEAN (the Strata tap contract, retrain/strata-ref/README.md: "the mean of
+// the 4 hyper-connection streams, the quantity the drafter was trained on").  The output_hc_* mix the first port
+// recorded is the model's final output projection - a different quantity, and feeding it to the drafter collapses
+// acceptance to ~0%.
 void Prefill::Run::Chunk::tap(int64_t l, int i) {
     (void) l;
     if (owner.tap_layers_ == nullptr || owner.tap_n_taps_ == 0 || owner.tap_features_ == nullptr) return;
-    const core::WeightRef* hn = m.wt->find("output_hc_norm.weight");
-    const core::WeightRef* hd = m.wt->find("output_hc_down.weight");
-    const core::WeightRef* hu = m.wt->find("output_hc_up.weight");
-    if (!hn || !hd || !hu) return;
     const int64_t N = g.n_embd, HC = g.hc;
-    const basalt::kernels::GrShapes gs{N, HC, g.hc_lr};
     // In dump mode, record the full chunk (every token); otherwise keep only the tail 2048 (the drafter's
     // sliding window).  The buffer is sized accordingly by the caller.
     const int64_t k = owner.tap_dump_ ? T : std::min(T, (int64_t) 2048);
     const int64_t t0 = T - k;
-    core::BlockBuffers bb = ss.block;
-    bb.inject = m.inj;
-    for (int64_t t = t0; t < T; ++t) {
-        bb.R = m.R + (size_t) t * HC * N;
-        bb.mixed = owner.tap_features_ + (size_t) (t - t0) * (size_t) owner.tap_n_taps_ * N + (size_t) i * N;
-        basalt::kernels::gr_read(bb.R, (const float*) hn->data, (const uint16_t*) hd->data,
-                                 (const uint16_t*) hu->data, nullptr, 1e-6f, gs, bb.gr,
-                                 bb.mixed, bb.inject, m.cs);
-    }
+    basalt::kernels::hc_stream_mean(m.R + (size_t) t0 * HC * N, owner.tap_features_, k, (int) HC, N, (int) owner.tap_n_taps_,
+                                    i, m.cs);
 }
 
 }  // namespace basalt::prefill

@@ -61,25 +61,17 @@ bool Verifier::WindowRecorder::run() {
 }
 
 // The DFlash2 drafter's hidden-state tap: after layer `l`'s FFN write, the residual is the layer's output.  Record its
-// hyper-connection mix (n_embd wide, the target's hidden state) for the window's T rows into the tap's features buffer
-// at the tapped-layer slot `i`.  A pure read of the residual (gr_read over the output_hc_* weights); the window's
-// arithmetic is untouched.  The mix is written straight into the strided features buffer ([T, n_taps, n_embd],
-// token-major), so no copy is needed.
+// hyper-connection streams' MEAN (n_embd wide, the target's hidden state) for the window's T rows into the tap's
+// features buffer at the tapped-layer slot `i`.  A pure read of the residual; the window's arithmetic is untouched.
+// The mean is written straight into the strided features buffer ([T, n_taps, n_embd], token-major), so no copy is
+// needed.
+//
+// The drafter is trained on the streams' MEAN (the Strata tap contract, retrain/strata-ref/README.md) - not the
+// output_hc_* mix the first port recorded (the model's final output projection, a different quantity).
 void Verifier::WindowRecorder::tap(int64_t l, int i) {
     (void) l;
     if (v_.tap_layers_ == nullptr || v_.tap_n_taps_ == 0 || v_.tap_features_ == nullptr) return;
-    const WeightRef *hn = wt.find("output_hc_norm.weight"), *hd = wt.find("output_hc_down.weight"),
-                    *hu = wt.find("output_hc_up.weight");
-    if (!hn || !hd || !hu) return;
-    BlockBuffers bb = ss.block;
-    for (int t = 0; t < T; ++t) {
-        bb.R = Rt(t);
-        bb.mixed = v_.tap_features_ + (size_t) t * (size_t) v_.tap_n_taps_ * N + (size_t) i * N;
-        bb.inject = v_.tap_inj_;
-        basalt::kernels::gr_read(bb.R, (const float*) hn->data, (const uint16_t*) hd->data,
-                                 (const uint16_t*) hu->data, nullptr, EPS, gs, bb.gr,
-                                 bb.mixed, bb.inject, cs);
-    }
+    basalt::kernels::hc_stream_mean(v_.R_, v_.tap_features_, T, (int) HC, N, (int) v_.tap_n_taps_, i, cs);
 }
 
 }  // namespace basalt::core

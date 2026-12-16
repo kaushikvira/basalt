@@ -526,9 +526,17 @@ void f32_to_bf16(const float* in, bf16* out, int64_t n, cudaStream_t s) {
 // ================================ the sliding-window attention ================================
 //
 // Symmetric (non-causal) GQA over the local cyclic K/V + the block's own K/V: a key at position p_j is
-// visible to the query at p_i exactly when abs(p_j - p_i) < window (the NInfer contract).  One CTA per block
-// column: 128 threads, warp w the q-heads 4w..4w+3 (lane l the 4 dims 4l..4l+3 of each head), online softmax
-// in FP32, the block's K/V last (every block key is within the window of every block query).
+// visible to the query at p_i exactly when abs(p_j - p_i) < window (the z-lab DFlash2 contract, as
+// retrain/strata-ref/dflash2_ref.py masks it).  The context keys are the window ending at the frontier
+// (every context key precedes every block key, so the symmetric window reduces to the trailing one there);
+// every block key is within the window of every block query (the block is 8 wide against a 2048 window).
+// One CTA per block column: 128 threads, warp w the q-heads 4w..4w+3 (lane l the 4 dims 4l..4l+3 of each
+// head), online softmax in FP32, the block's K/V last.
+//
+// Note (2026-11-01): the CAUSAL variant (query i sees block keys 0..i only, the retrain/
+// dflash_model_reference.py mask) is for the fine-tuned drafter (the -ft pack), not this one: the original
+// z-lab weights this pack carries were trained on the symmetric mask, and the causal mask collapsed their
+// acceptance just as much as any other mismatch.
 
 // The pointers cross in device slots, not the kernel params: the driver (615.71.09) corrupts the
 // constant bank of any kernel whose parameter buffer exceeds 64 B (2026-11-01, the 88 B args below read a

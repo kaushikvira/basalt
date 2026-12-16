@@ -380,4 +380,27 @@ void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, flo
     sync_if_needed(stream, "rms_norm_weighted");
 }
 
+namespace {
+
+__global__ void hc_stream_mean_kernel(const float* __restrict__ R, float* __restrict__ out, int T, int HC, int N,
+                                      int n_taps, int i) {
+    const int t = (int) blockIdx.y;
+    const int h = (int) (blockIdx.x * blockDim.x + threadIdx.x);
+    if (h >= N) return;
+    const float* r = R + ((int64_t) t * HC) * N + h;
+    float sum = 0.0f;
+    for (int s = 0; s < HC; ++s) sum += r[(int64_t) s * N];
+    out[((int64_t) t * n_taps + i) * N + h] = sum / (float) HC;
+}
+
+}   // namespace
+
+void hc_stream_mean(const float* R, float* out, int64_t T, int HC, int64_t N, int n_taps, int i, void* stream) {
+    if (T <= 0 || HC <= 0 || N <= 0) return;
+    hc_stream_mean_kernel<<<dim3((unsigned) ((N + 255) / 256), (unsigned) T), 256, 0, (cudaStream_t) stream>>>(
+        R, out, (int) T, HC, (int) N, n_taps, i);
+    check_launch("hc_stream_mean");
+    sync_if_needed(stream, "hc_stream_mean");
+}
+
 }  // namespace basalt::kernels

@@ -117,4 +117,10 @@ void copy_i32_from_mapped(int32_t* dst, const int32_t* src, int64_t n, void* str
 void copy_i32x3_from_mapped(int32_t* d0, const int32_t* s0, int64_t n0, int32_t* d1, const int32_t* s1, int64_t n1,
                             int32_t* d2, const int32_t* s2, int64_t n2, void* stream);
 
+/// The mean of the target's hyper-connection streams: `out[(t * n_taps + i) * N + h] = (1/HC) * sum_s R[(t * HC + s) * N + h]`.
+/// R is [T, HC, N] f32 (the residual after the tapped layer's FFN); out is the DFlash2 tap's features buffer
+/// [T, n_taps, N] f32, written at the tap slot i.  The drafter is trained on the streams' MEAN (the Strata tap
+/// contract, retrain/strata-ref/README.md) - not the output_hc_* mix (the model's final output projection).
+void hc_stream_mean(const float* R, float* out, int64_t T, int HC, int64_t N, int n_taps, int i, void* stream);
+
 }  // namespace basalt::kernels
